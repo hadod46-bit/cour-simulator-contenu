@@ -75,6 +75,7 @@ behja-runner/
 │   ├── js/textures.js    textures dessinées par programme (façades, zellige, tapis, ciel…)
 │   ├── js/hero.js        Yassine animé (modèle 3D à squelette, tarbouche et sac ajoutés)
 │   ├── js/monkey3d.js    le singe magot animé (même pack, transformé en macaque)
+│   ├── js/scatter.js     décor dense en instancing GPU (foule, chats, étals, palmiers, bougainvilliers)
 │   ├── js/audio.js       musique et bruitages synthétisés
 │   ├── models/           modèle 3D du héros (glTF)
 │   ├── lib/              Three.js (moteur 3D, licence MIT), copié pour fonctionner sans réseau
