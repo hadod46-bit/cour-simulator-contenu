@@ -15,6 +15,7 @@ import { PERSOS, persoParId } from './persos.js';
 import { eco, CHANCE_DIRHAM, MOTO } from './eco.js';
 import { initShop } from './shop.js';
 import { Scatter } from './scatter.js';
+import * as PBR from './pbr.js';
 
 const $ = id => document.getElementById(id);
 
@@ -38,12 +39,32 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPrefere
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 T.setAnisotropy(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+PBR.setAnisotropyPBR(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
 
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog('#f7dcaa', 50, 170);
 const camera = new THREE.PerspectiveCamera(70, 1, 0.3, 700);
 
-const hemi = new THREE.HemisphereLight('#bfe0ff', '#c98a55', 1.4);
+// Environnement de reflets pour le rendu PBR : petite scène ciel / sol / soleil filtrée par PMREM.
+(function () {
+  const env = new THREE.Scene();
+  const geo = new THREE.SphereGeometry(10, 32, 16), pos = geo.attributes.position, cols = [];
+  const ciel = new THREE.Color('#7fbbe6'), horizon = new THREE.Color('#f3d6a4'), sol = new THREE.Color('#a8673e'), c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i) / 10;
+    if (y >= 0) c.copy(horizon).lerp(ciel, Math.pow(y, 0.6)); else c.copy(horizon).lerp(sol, Math.pow(-y, 0.4));
+    cols.push(c.r, c.g, c.b);
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+  env.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+  const soleil = new THREE.Mesh(new THREE.SphereGeometry(0.9, 16, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(12, 10, 7) }));
+  soleil.position.set(4, 6, -5);
+  env.add(soleil);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(env, 0.03).texture;
+  pmrem.dispose();
+})();
+const hemi = new THREE.HemisphereLight('#bfe0ff', '#c98a55', 1.0);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight('#fff1d6', 2.4);
 sun.castShadow = true;
@@ -103,17 +124,22 @@ for (let i = 0; i < 7; i++) {
 
 // Chaussée et trottoirs : textures qui défilent pour suivre la distance parcourue.
 const GROUND_L = 300;
-const roadTex = T.roadTexture();
-roadTex.repeat.set(1, GROUND_L / T.ROAD_L);
-const road = new THREE.Mesh(new THREE.PlaneGeometry(T.ROAD_W, GROUND_L), new THREE.MeshLambertMaterial({ map: roadTex }));
+// pavés PBR (albédo + relief + rugosité) ; les trois cartes défilent ensemble
+const solRoute = PBR.route();
+const roadMaps = [solRoute.map, solRoute.normalMap, solRoute.roughnessMap];
+for (const t of roadMaps) t.repeat.set(1, GROUND_L / T.ROAD_L);
+const roadTex = solRoute.map;
+const road = new THREE.Mesh(new THREE.PlaneGeometry(T.ROAD_W, GROUND_L), new THREE.MeshStandardMaterial({ ...solRoute, metalness: 0, normalScale: new THREE.Vector2(1.2, 1.2) }));
 road.rotation.x = -Math.PI / 2;
 road.receiveShadow = true;
 scene.add(road);
-const swTex = T.sidewalkTexture();
+const solTrottoir = PBR.trottoir();
+const swMaps = [solTrottoir.map, solTrottoir.normalMap, solTrottoir.roughnessMap];
 const SW_W = WALL_X - ROAD;
-swTex.repeat.set(1, GROUND_L / SW_W);
+for (const t of swMaps) t.repeat.set(1, GROUND_L / SW_W);
+const swTex = solTrottoir.map;
 const sidewalks = [-1, 1].map(s => {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(SW_W, GROUND_L), new THREE.MeshLambertMaterial({ map: swTex }));
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(SW_W, GROUND_L), new THREE.MeshStandardMaterial({ ...solTrottoir, metalness: 0 }));
   m.rotation.x = -Math.PI / 2;
   m.position.x = s * (ROAD + SW_W / 2);
   m.receiveShadow = true;
@@ -404,7 +430,7 @@ const PALETTES = {
   peau: ['#e0b48a', '#c98a5c', '#a06438', '#7a4a2a'],
   coiffe: ['#c1272d', '#f3ead6', '#e9b824', '#2a9d8f', '#1f3b6e', '#d63a7a', '#ffffff'],
   fleurs: ['#c2185b', '#e04f8f', '#ff7043', '#ffffff', '#9c27b0', '#d81b60'],
-  bougain: ['#c2185b', '#e04f8f', '#9c27b0', '#d81b60', '#ff7043', '#ad1457'],
+  bougain: ['#c2185b', '#e04f8f', '#9c27b0', '#d81b60', '#ad1457', '#b0306a'],
   epice: ['#c0392b', '#e6a817', '#d35400', '#8e44ad', '#6b8e23', '#a0522d'],
   tapis: ['#a8262b', '#1f4e79', '#7b3f1d', '#2d6a4f', '#e9c46a', '#f4a261', '#c0392b'],
   pelage: ['#e08a3a', '#7d7d7d', '#3a3a3a', '#e8dcc8', '#9a7a5a'],
@@ -750,7 +776,8 @@ function updateLighting() {
   scene.fog.color.setRGB(sky[2][0] / 255, sky[2][1] / 255, sky[2][2] / 255, THREE.SRGBColorSpace);
   hemi.color.setRGB(sky[1][0] / 255, sky[1][1] / 255, sky[1][2] / 255, THREE.SRGBColorSpace);
   hemi.groundColor.set(n > 0.5 ? '#3a2a3a' : '#c98a55');
-  hemi.intensity = lerp(lerp(1.45, 1.2, s), 0.75, n);
+  hemi.intensity = lerp(lerp(0.95, 0.8, s), 0.55, n);
+  scene.environmentIntensity = lerp(lerp(0.6, 0.45, s), 0.12, n);
   col.set('#fff1d6').lerp(new THREE.Color('#ff9a50'), s).lerp(new THREE.Color('#7d8cff'), n);
   sun.color.copy(col);
   sun.intensity = lerp(lerp(2.9, 2.1, s), 0.7, n);
@@ -769,8 +796,9 @@ function syncScene(dt) {
   const c = pz + GROUND_L / 2 - BEHIND;
   road.position.z = -c;
   for (const s of sidewalks) s.position.z = -c;
-  roadTex.offset.y = mod((c - GROUND_L / 2) / T.ROAD_L, 1);
-  swTex.offset.y = mod((c - GROUND_L / 2) / SW_W, 1);
+  const oRoute = mod((c - GROUND_L / 2) / T.ROAD_L, 1), oTrottoir = mod((c - GROUND_L / 2) / SW_W, 1);
+  for (const t of roadMaps) t.offset.y = oRoute;
+  for (const t of swMaps) t.offset.y = oTrottoir;
   updateWalls(pz);
 
   for (const o of obstacles) {
