@@ -1,6 +1,7 @@
 // Modèles 3D construits par programme (primitives Three.js) : décor, obstacles, personnages.
 import * as THREE from '../lib/three.module.min.js';
 import * as T from './textures.js';
+import * as P from './pbr.js';
 import { hash, pick } from './util.js';
 
 // ------------------------------------------------------------------ matériaux
@@ -14,10 +15,20 @@ export function toon(color) {
     gradientMap.minFilter = THREE.NearestFilter; gradientMap.magFilter = THREE.NearestFilter;
     gradientMap.needsUpdate = true;
   }
-  return cached('toon' + color, () => new THREE.MeshToonMaterial({ color, gradientMap }));
+  // rendu physique (PBR) : surfaces peintes ou émaillées, un peu satinées
+  return cached('toon' + color, () => new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0 }));
 }
-export const lam = (color, extra) => cached('lam' + color + (extra ? JSON.stringify(Object.keys(extra)) : ''), () => new THREE.MeshLambertMaterial({ color, ...(extra || {}) }));
-const texMat = (key, tex, extra) => cached('tex' + key, () => new THREE.MeshLambertMaterial({ map: tex, ...(extra || {}) }));
+export const lam = (color, extra) => cached('lam' + color + (extra ? JSON.stringify(Object.keys(extra)) : ''), () => new THREE.MeshStandardMaterial({ color, roughness: 0.85, metalness: 0, ...(extra || {}) }));
+// métal (laiton, chrome) : reflète l'environnement
+export const metal = (color, roughness) => cached('metal' + color + (roughness || ''), () => new THREE.MeshStandardMaterial({ color, roughness: roughness || 0.35, metalness: 0.85 }));
+// Matériau texturé : bois et caisses reçoivent un jeu PBR complet, tissus un relief de tissage.
+const texMat = (key, tex, extra) => cached('tex' + key, () => {
+  if (key === 'wood') return new THREE.MeshStandardMaterial({ ...P.bois(), metalness: 0 });
+  if (key === 'crate') return new THREE.MeshStandardMaterial({ ...P.caisse(), metalness: 0 });
+  const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85, metalness: 0, ...(extra || {}) });
+  if (/^(rug|awning)/.test(key)) { m.normalMap = P.tissage(); m.normalScale.set(0.6, 0.6); m.roughness = 0.95; }
+  return m;
+});
 const basic = color => cached('basic' + color, () => new THREE.MeshBasicMaterial({ color }));
 const OUTLINE = new THREE.MeshBasicMaterial({ color: '#2a160b', side: THREE.BackSide });
 
@@ -123,7 +134,7 @@ export function lantern(scale) {
 }
 function buildLantern() {
   const g = new THREE.Group();
-  const brass = lam('#b8892b');
+  const brass = metal('#b8892b');
   g.add(prim(cached('lanternGeo', () => new THREE.CylinderGeometry(1, 0.8, 1, 6)), lanternGlass, 0.09, 0.2, 0.09, 0, 0, 0, false));
   g.add(prim(G.cone, brass, 0.11, 0.12, 0.11, 0, 0.16, 0, false));
   g.add(prim(G.cone, brass, 0.07, 0.1, 0.07, 0, -0.15, 0, false).rotateX(Math.PI));
@@ -168,7 +179,7 @@ export function buildStall(o) {
       tire.rotation.z = Math.PI / 2;
       wh.add(tire);
       for (let s = 0; s < 3; s++) {
-        const sp = prim(G.box, lam('#c9a23a'), 0.14, 0.86, 0.06);
+        const sp = prim(G.box, metal('#c9a23a'), 0.14, 0.86, 0.06);
         sp.rotation.x = (s * Math.PI) / 3;
         wh.add(sp);
       }
@@ -202,7 +213,7 @@ export function buildStall(o) {
   const roof = mesh(aw, [awSide, awSide, awTex, awSide, awSide, awSide]);
   roof.receiveShadow = true;
   g.add(roof);
-  const valMat = cached('val' + o.aw, () => new THREE.MeshLambertMaterial({ map: T.valanceTexture(o.aw), alphaTest: 0.5, side: THREE.DoubleSide }));
+  const valMat = cached('val' + o.aw, () => new THREE.MeshStandardMaterial({ map: T.valanceTexture(o.aw), alphaTest: 0.5, side: THREE.DoubleSide }));
   const vf = mesh(new THREE.PlaneGeometry(2.45, 0.42), valMat);
   vf.position.set(0, 2.47, 0.4);
   g.add(vf);
@@ -353,11 +364,11 @@ export function buildHigh(o) {
   const bar = prim(G.cyl, dark, 0.05, 2.5, 0.05, 0, 3.25, 0);
   bar.rotation.z = Math.PI / 2;
   g.add(bar);
-  for (const x of [-1.15, 1.15]) g.add(prim(G.sphereLow, lam('#c9a23a'), 0.1, 0.1, 0.1, x, 3.35, 0));
+  for (const x of [-1.15, 1.15]) g.add(prim(G.sphereLow, metal('#c9a23a'), 0.1, 0.1, 0.1, x, 3.35, 0));
   const sway = new THREE.Group();
   sway.userData.keep = true;
   sway.position.set(0, 3.2, 0);
-  const mat = cached('rugHang' + o.rug, () => new THREE.MeshLambertMaterial({ map: T.rugTexture(o.rug), side: THREE.DoubleSide, alphaTest: 0.4 }));
+  const mat = cached('rugHang' + o.rug, () => new THREE.MeshStandardMaterial({ map: T.rugTexture(o.rug), side: THREE.DoubleSide, alphaTest: 0.4, roughness: 0.95, normalMap: P.tissage(), normalScale: new THREE.Vector2(0.6, 0.6) }));
   const rug = mesh(cached('rugPlane', () => new THREE.PlaneGeometry(2.0, 2.1)), mat);
   rug.position.y = -1.05;
   sway.add(rug);
@@ -371,8 +382,8 @@ export function buildHigh(o) {
 export function buildCoins(max) {
   const geo = new THREE.CylinderGeometry(0.3, 0.3, 0.07, 24);
   geo.rotateX(Math.PI / 2);
-  const face = new THREE.MeshPhongMaterial({ map: T.coinTexture(), emissive: '#5a3c00', specular: '#fff2b0', shininess: 60 });
-  const edge = new THREE.MeshPhongMaterial({ color: '#d9a52a', emissive: '#4a3000', specular: '#fff2b0', shininess: 60 });
+  const face = new THREE.MeshStandardMaterial({ map: T.coinTexture(), metalness: 0.9, roughness: 0.28, emissive: '#3a2600' });
+  const edge = new THREE.MeshStandardMaterial({ color: '#d9a52a', metalness: 0.9, roughness: 0.25, emissive: '#2e1e00' });
   const inst = new THREE.InstancedMesh(geo, [edge, face, face], max);
   inst.castShadow = true;
   inst.count = 0;
@@ -409,7 +420,7 @@ export function buildPowerup(kind) {
       geo.computeVertexNormals();
       return geo;
     });
-    const m = mesh(pg, cached('rugPow', () => new THREE.MeshLambertMaterial({ map: T.rugTexture(0), side: THREE.DoubleSide, alphaTest: 0.4 })));
+    const m = mesh(pg, cached('rugPow', () => new THREE.MeshStandardMaterial({ map: T.rugTexture(0), side: THREE.DoubleSide, alphaTest: 0.4 })));
     m.rotation.x = -0.9;
     item.add(m);
   } else {
@@ -485,14 +496,14 @@ export function buildGarland(c, wallX) {
     fg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     fg.computeVertexNormals();
     dispose.push(fg);
-    g.add(mesh(fg, cached('flags', () => new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })), false));
+    g.add(mesh(fg, cached('flags', () => new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide })), false));
   }
   g.userData.dispose = dispose;
   return bake(g);
 }
 
 // Palmier derrière les remparts.
-const leafMat = () => cached('leaf', () => new THREE.MeshLambertMaterial({ map: T.leafTexture(), side: THREE.DoubleSide, alphaTest: 0.5 }));
+const leafMat = () => cached('leaf', () => new THREE.MeshStandardMaterial({ map: T.leafTexture(), side: THREE.DoubleSide, alphaTest: 0.5 }));
 let frondGeo = null;
 export function buildPalm(h, lean) {
   const g = new THREE.Group();
@@ -561,7 +572,7 @@ export function buildWallSegment(side) {
 }
 export function setWallLook(seg, variant, colorIdx) {
   const { wall, lantern: l } = seg.userData;
-  wall.material = texMat(`wall${variant}_${colorIdx}`, T.wallTexture(variant, colorIdx));
+  wall.material = cached(`murPBR${variant}_${colorIdx}`, () => new THREE.MeshStandardMaterial({ ...P.murPBR(variant, colorIdx), metalness: 0 }));
   l.visible = variant === 0 || variant === 5;
 }
 
@@ -851,7 +862,7 @@ export function animateMonkey(root, mode, ph, dt) {
 export function buildFlyingCarpet() {
   const pg = new THREE.PlaneGeometry(1.5, 2.1, 10, 10);
   pg.rotateX(-Math.PI / 2);
-  const m = mesh(pg, cached('flyRug', () => new THREE.MeshLambertMaterial({ map: T.rugTexture(1), side: THREE.DoubleSide, alphaTest: 0.4 })));
+  const m = mesh(pg, cached('flyRug', () => new THREE.MeshStandardMaterial({ map: T.rugTexture(1), side: THREE.DoubleSide, alphaTest: 0.4, roughness: 0.95, normalMap: P.tissage(), normalScale: new THREE.Vector2(0.6, 0.6) })));
   m.userData.base = pg.attributes.position.array.slice();
   return m;
 }

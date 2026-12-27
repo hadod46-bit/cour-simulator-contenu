@@ -9,13 +9,13 @@ const mats = new Map();
 // Matériau à couleur fixe
 function fixe(color, opts) {
   const k = 'f' + color + (opts ? JSON.stringify(opts) : '');
-  if (!mats.has(k)) mats.set(k, new THREE.MeshLambertMaterial({ color, ...(opts || {}) }));
+  if (!mats.has(k)) mats.set(k, new THREE.MeshStandardMaterial({ color, roughness: 0.85, metalness: 0, ...(opts || {}) }));
   return mats.get(k);
 }
 // Matériau teinté par instance : blanc, la couleur vient de chaque exemplaire
 function teinte(nom) {
   const k = 't' + nom;
-  if (!mats.has(k)) { const m = new THREE.MeshLambertMaterial({ color: '#ffffff' }); m.userData.teinte = nom; mats.set(k, m); }
+  if (!mats.has(k)) { const m = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85, metalness: 0 }); m.userData.teinte = nom; mats.set(k, m); }
   return mats.get(k);
 }
 const G = {
@@ -79,11 +79,11 @@ function chat() {
 }
 function the() {
   const g = new THREE.Group();
-  const laiton = fixe('#c9a23a');
+  const laiton = fixe('#c9a23a', { metalness: 0.85, roughness: 0.35 });
   piece(g, G.cyl, laiton, 0.42, 0.04, 0.42, 0, 0.5);                // plateau en laiton
   piece(g, G.cyl, fixe('#6b4423'), 0.06, 0.5, 0.06, 0, 0.25);
   piece(g, G.cyl, fixe('#6b4423'), 0.28, 0.04, 0.28, 0, 0.02);
-  piece(g, G.sphere, fixe('#d9dfe3'), 0.12, 0.1, 0.12, 0, 0.62);   // théière
+  piece(g, G.sphere, fixe('#d9dfe3', { metalness: 0.9, roughness: 0.2 }), 0.12, 0.1, 0.12, 0, 0.62);   // théière
   piece(g, G.cone, fixe('#d9dfe3'), 0.05, 0.1, 0.05, 0, 0.75);
   piece(g, G.cyl, fixe('#d9dfe3'), 0.015, 0.14, 0.015, 0.13, 0.64, 0, 0, 0, -0.9);
   for (const a of [0.8, 2.3, 4]) piece(g, G.cyl, fixe('#7fc8a0', { transparent: true, opacity: 0.8 }), 0.035, 0.08, 0.035, Math.cos(a) * 0.26, 0.56, Math.sin(a) * 0.26);
@@ -100,7 +100,7 @@ function caisse() {
 }
 function lampadaire() {
   const g = new THREE.Group();
-  const laiton = fixe('#b8892b');
+  const laiton = fixe('#b8892b', { metalness: 0.85, roughness: 0.35 });
   piece(g, G.cyl, laiton, 0.2, 0.06, 0.2, 0, 0.03);
   piece(g, G.cyl, laiton, 0.03, 1.4, 0.03, 0, 0.7);
   piece(g, new THREE.CylinderGeometry(1, 0.8, 1, 6), new THREE.MeshBasicMaterial({ color: '#ffcf6b' }), 0.14, 0.32, 0.14, 0, 1.6);
