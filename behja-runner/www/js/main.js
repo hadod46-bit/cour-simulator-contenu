@@ -16,6 +16,7 @@ import { eco, CHANCE_DIRHAM, MOTO } from './eco.js';
 import { initShop } from './shop.js';
 import { Scatter } from './scatter.js';
 import * as PBR from './pbr.js';
+import { RefletSol, creerPluie } from './reflet.js';
 
 const $ = id => document.getElementById(id);
 
@@ -87,6 +88,7 @@ function applyQuality() {
     scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => { m.needsUpdate = true; }); });
   }
   sun.shadow.mapSize.set(quality === 0 ? 2048 : 1024, quality === 0 ? 2048 : 1024);
+  if (typeof reflet !== 'undefined') reflet.echelle = [0.45, 0.35, 0.28, 0.25][quality];
   if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
   resize();
 }
@@ -100,7 +102,9 @@ function resize() {
   const vf = 2 * Math.atan(Math.tan((52 * Math.PI) / 360) / camera.aspect) * 180 / Math.PI;
   camera.fov = clamp(vf, 50, 80);
   camera.updateProjectionMatrix();
+  if (typeof reflet !== 'undefined') { renderer.getDrawingBufferSize(tailleTampon); reflet.taille(tailleTampon.x, tailleTampon.y); }
 }
+const tailleTampon = new THREE.Vector2();
 window.addEventListener('resize', resize);
 
 // ---------------------------------------------------------------- décor permanent
@@ -146,6 +150,16 @@ const sidewalks = [-1, 1].map(s => {
   scene.add(m);
   return m;
 });
+
+// Réflexion planaire de la chaussée (pavés polis par temps sec, miroir sous la pluie) et pluie.
+const reflet = new RefletSol(renderer, 0);
+reflet.echelle = [0.45, 0.35, 0.28, 0.25][quality];
+reflet.appliquer(road.material);
+for (const s of sidewalks) reflet.appliquer(s.material, { masque: 0.6 });
+const pluie = creerPluie();
+pluie.visible = false;
+scene.add(pluie);
+reflet.cache.push(road, ...sidewalks, pluie);
 
 // Remparts : segments recyclés.
 const SEG = 6, NSEG = Math.ceil((FAR + BEHIND) / SEG) + 2;
@@ -761,28 +775,72 @@ const SKY = {
   nuit: ['#070d26', '#18214a', '#2e2a55', '#22203f', '#5a5f86', '#1f1c38', '#c99a5c', '#8a6236']
 };
 const SKYRGB = Object.fromEntries(Object.entries(SKY).map(([k, v]) => [k, v.map(hexRgb)]));
-let lastBackdrop = { n: -1, s: -1 };
+let lastBackdrop = { n: -1, s: -1, pl: -1 };
 const col = new THREE.Color();
-function updateLighting() {
+
+// Réglages du joueur : moment de la journée (cycle auto, jour, nuit) et météo (auto, soleil, pluie).
+const REGLAGES = { moment: ['auto', 'jour', 'nuit'], meteo: ['auto', 'soleil', 'pluie'] };
+let moment = store.get('moment', 'auto'), meteo = store.get('meteo', 'auto');
+const ciel = { pluie: 0, mouille: 0, eclair: 0, init: false };
+function pluieVoulue() {
+  if (meteo === 'pluie') return 1;
+  if (meteo === 'soleil') return 0;
+  return hash(Math.floor(time / 40) * 1.37 + 0.5) < 0.33 ? 1 : 0;   // averses : environ une tranche de 40 s sur trois
+}
+function updateMeteo(dt) {
+  const cible = pluieVoulue();
+  if (!ciel.init) { ciel.pluie = ciel.mouille = cible; ciel.init = true; }
+  ciel.pluie += clamp(cible - ciel.pluie, -dt * 0.35, dt * 0.35);
+  // la chaussée se mouille vite et sèche lentement (plus vite si l'on a choisi le beau temps)
+  if (ciel.pluie > ciel.mouille) ciel.mouille = Math.min(ciel.pluie, ciel.mouille + dt * 0.4);
+  else ciel.mouille = Math.max(ciel.pluie, ciel.mouille - dt * (meteo === 'soleil' ? 0.2 : 0.05));
+  // orage : éclairs et tonnerre quand il pleut fort
+  ciel.eclair = Math.max(0, ciel.eclair - dt * 2.5);
+  if (ciel.pluie > 0.85 && Math.random() < dt * 0.05) { ciel.eclair = 1; Sound.tonnerre(); }
+  pluie.visible = ciel.pluie > 0.01;
+  const u = pluie.material.uniforms;
+  u.uOpacite.value = ciel.pluie * lerp(0.5, 0.32, light.n) + ciel.eclair * 0.3;
+  u.uT.value = time;
+  u.uCentre.value.copy(camera.position);
+  const R = reflet.uniforms;
+  R.uForce.value = quality >= 3 ? 0 : lerp(quality === 0 ? 0.22 : 0, 1, ciel.mouille);
+  R.uMouille.value = ciel.mouille;
+  R.uPluie.value = ciel.pluie;
+  R.uT.value = time;
+  Sound.pluie(ciel.pluie);
+}
+
+function updateLighting(dt) {
   const c = time % CYCLE;
-  light.n = smooth(62, 80, c) * (1 - smooth(122, 138, c));
-  light.s = smooth(48, 64, c) * (1 - smooth(76, 90, c)) + smooth(118, 128, c) * (1 - smooth(132, 146, c));
-  const { n, s } = light;
-  const sky = SKYRGB.jour.map((d, i) => mixRgb(mixRgb(d, SKYRGB.soir[i], s), SKYRGB.nuit[i], n));
-  if (Math.abs(n - lastBackdrop.n) > 0.015 || Math.abs(s - lastBackdrop.s) > 0.015) {
+  let n = smooth(62, 80, c) * (1 - smooth(122, 138, c));
+  let s = smooth(48, 64, c) * (1 - smooth(76, 90, c)) + smooth(118, 128, c) * (1 - smooth(132, 146, c));
+  if (moment === 'jour') { n = 0; s = 0; } else if (moment === 'nuit') { n = 1; s = 0; }
+  // transition douce quand on change de réglage
+  const k = light.pret ? Math.min(1, dt * 1.2) : 1;
+  light.n += (n - light.n) * k; light.s += (s - light.s) * k; light.pret = true;
+  n = light.n; s = light.s;
+  const pl = ciel.pluie;
+  // ciel gris et bas sous la pluie
+  const sky = SKYRGB.jour.map((d, i) => {
+    const v = mixRgb(mixRgb(d, SKYRGB.soir[i], s), SKYRGB.nuit[i], n);
+    const l = (v[0] * 0.3 + v[1] * 0.59 + v[2] * 0.11) * 0.78;
+    return mixRgb(v, [l * 0.96, l, l * 1.06], pl * 0.8);
+  });
+  if (Math.abs(n - lastBackdrop.n) > 0.015 || Math.abs(s - lastBackdrop.s) > 0.015 || Math.abs(pl - lastBackdrop.pl) > 0.02) {
     T.drawBackdrop(sky.map(v => rgbStr(v)), light, 0.5, time);
-    lastBackdrop = { n, s };
+    lastBackdrop = { n, s, pl };
   }
   scene.fog.color.setRGB(sky[2][0] / 255, sky[2][1] / 255, sky[2][2] / 255, THREE.SRGBColorSpace);
+  scene.fog.near = lerp(50, 24, pl); scene.fog.far = lerp(170, 110, pl);
   hemi.color.setRGB(sky[1][0] / 255, sky[1][1] / 255, sky[1][2] / 255, THREE.SRGBColorSpace);
   hemi.groundColor.set(n > 0.5 ? '#3a2a3a' : '#c98a55');
-  hemi.intensity = lerp(lerp(0.95, 0.8, s), 0.55, n);
-  scene.environmentIntensity = lerp(lerp(0.6, 0.45, s), 0.12, n);
+  hemi.intensity = lerp(lerp(0.95, 0.8, s), 0.55, n) * (1 - 0.2 * pl) + ciel.eclair * 2.5;
+  scene.environmentIntensity = lerp(lerp(0.6, 0.45, s), 0.12, n) * (1 - 0.3 * pl);
   col.set('#fff1d6').lerp(new THREE.Color('#ff9a50'), s).lerp(new THREE.Color('#7d8cff'), n);
   sun.color.copy(col);
-  sun.intensity = lerp(lerp(2.9, 2.1, s), 0.7, n);
-  M.glowMaterial.opacity = 0.12 + 0.88 * Math.max(n, s * 0.5);
-  const cc = mixRgb(mixRgb([255, 255, 255], [255, 190, 165], s), [60, 70, 120], n);
+  sun.intensity = lerp(lerp(2.9, 2.1, s), 0.7, n) * (1 - 0.65 * pl);
+  M.glowMaterial.opacity = 0.12 + 0.88 * Math.max(n, s * 0.5, pl * 0.45);
+  const cc = mixRgb(mixRgb(mixRgb([255, 255, 255], [255, 190, 165], s), [60, 70, 120], n), [125, 128, 138], pl * 0.75);
   for (const cl of clouds) cl.material.color.setRGB(cc[0] / 255, cc[1] / 255, cc[2] / 255, THREE.SRGBColorSpace);
 }
 
@@ -1027,6 +1085,7 @@ function refreshMenu() {
   $('m-boosts').innerHTML = Object.keys(BOOST_NOMS).filter(k => eco.boosts[k] > 0)
     .map(k => `<button data-boost="${k}" class="${eco.armes[k] ? 'on' : ''}">${eco.armes[k] ? '✓ ' : ''}${BOOST_NOMS[k]} ×${eco.boosts[k]}</button>`).join('');
   $('b-son').textContent = Sound.on ? '🔊 Son activé' : '🔇 Son coupé';
+  majReglages();
 }
 function show(el) { for (const e of [ui.menu, ui.pause, ui.fin]) e.hidden = e !== el; }
 
@@ -1141,6 +1200,23 @@ $('b-quitter').addEventListener('click', toMenu);
 $('b-reprendre').addEventListener('click', resumeGame);
 $('b-pause').addEventListener('click', pauseGame);
 $('b-son').addEventListener('click', () => { Sound.init(); Sound.setOn(!Sound.on); refreshMenu(); });
+const LIBELLES = {
+  moment: { auto: '🔄 Jour / nuit auto', jour: '☀️ Toujours le jour', nuit: '🌙 Toujours la nuit' },
+  meteo: { auto: '🎲 Météo auto', soleil: '🌤️ Beau temps', pluie: '🌧️ Pluie' }
+};
+function majReglages() {
+  for (const id of ['m', 'p']) {
+    $(id + '-moment').textContent = LIBELLES.moment[moment];
+    $(id + '-meteo').textContent = LIBELLES.meteo[meteo];
+  }
+}
+function reglerMoment(v) { moment = v; store.set('moment', v); majReglages(); }
+function reglerMeteo(v) { meteo = v; store.set('meteo', v); majReglages(); }
+const suivant = (liste, v) => liste[(liste.indexOf(v) + 1) % liste.length];
+for (const id of ['m', 'p']) {
+  $(id + '-moment').addEventListener('click', () => { Sound.click && Sound.click(); reglerMoment(suivant(REGLAGES.moment, moment)); });
+  $(id + '-meteo').addEventListener('click', () => { Sound.init(); reglerMeteo(suivant(REGLAGES.meteo, meteo)); });
+}
 
 // ---------------------------------------------------------------- contrôles (glissements + clavier)
 let swipe = null;
@@ -1189,9 +1265,12 @@ function frame(now) {
   const dt = Math.min(0.033, Math.max(0, raw));
   prev = now;
   update(dt);
-  updateLighting();
+  updateMeteo(dt);
+  updateLighting(dt);
   syncScene(dt);
   renderer.render(scene, camera);
+  // reflet de la chaussée (utilisé à l'image suivante) ; inutile si la route est sèche et mate
+  if (reflet.uniforms.uForce.value > 0.01) reflet.rendre(scene, camera);
   if (state === 'play' || state === 'dying') updateHud();
   // qualité adaptative (mesurée pendant la partie)
   if (state === 'play' && raw < 0.5) {
@@ -1224,6 +1303,7 @@ window.BEHJA = {
   get state() { return state; }, get score() { return score; }, get coins() { return coinsRun; },
   get player() { return p; }, get obstacles() { return obstacles; }, act, startGame, power,
   step(dt) { update(dt); }, setInvincible(v) { p.ghost = v ? 1e9 : 0; }, setTime(t) { time = t; },
+  setMoment: reglerMoment, setMeteo: reglerMeteo, ciel, reflet,
   get quality() { return quality; }, setQuality(q) { quality = q; applyQuality(); },
   get dyingT() { return dyingT; }, crash() { crash(); }, eco, continuer, boutique, afficherPerso, invoquerMoto, get motoT() { return motoT; },
   renderer
