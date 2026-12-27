@@ -42,6 +42,27 @@ export const Sound = {
     s.connect(f); f.connect(g); g.connect(dest || this.sfx);
     s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.03);
   },
+  // pluie continue (bruit filtré en boucle) dont le volume suit l'averse
+  pluie(niveau) {
+    if (!this.ac) return;
+    if (!this.pluieG) {
+      const s = this.ac.createBufferSource(); s.buffer = this.noiseBuf; s.loop = true;
+      const hp = this.ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 900;
+      const lp = this.ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 5500;
+      this.pluieG = this.ac.createGain(); this.pluieG.gain.value = 0;
+      s.connect(hp); hp.connect(lp); lp.connect(this.pluieG); this.pluieG.connect(this.sfx);
+      s.start(); this.pluieV = 0;
+    }
+    const v = Math.round(niveau * 40) / 40 * 0.2;
+    if (v !== this.pluieV) { this.pluieV = v; this.pluieG.gain.setTargetAtTime(v, this.ac.currentTime, 0.4); }
+  },
+  // tonnerre : craquement puis grondement grave, un peu après l'éclair
+  tonnerre() {
+    if (!this.ac) return;
+    const d = 0.25 + Math.random() * 0.9;
+    this.noise(0.35, 0.35, 900, 'lowpass', d, 0.6);
+    this.noise(3.2, 0.75, 120, 'lowpass', d + 0.1, 0.7);
+  },
   tone(f, dur, type, vol, f2, delay) { if (this.ac) this.toneAt(this.ac.currentTime + (delay || 0), f, dur, type, vol, f2); },
   noise(dur, vol, freq, type, delay, q) { if (this.ac) this.noiseAt(this.ac.currentTime + (delay || 0), dur, vol, freq, type, null, q); },
   coin() { this.tone(1320, 0.07, 'square', 0.05); this.tone(1980, 0.14, 'square', 0.05, null, 0.05); },

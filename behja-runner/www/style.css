@@ -186,6 +186,12 @@ h2 { margin: 0 0 12px; font-size: 26px; color: var(--terre); }
   margin-top: 10px; border: 0; background: none; font: inherit; font-size: 14px;
   color: #8a5a3a; text-decoration: underline; cursor: pointer;
 }
+.reglages { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 8px; }
+.btn-reglage {
+  border: 0; border-radius: 999px; padding: 7px 12px; font: inherit; font-size: 13px; font-weight: 700;
+  background: var(--sable); color: var(--terre-f); box-shadow: 0 2px 0 rgba(90, 50, 20, 0.25); cursor: pointer;
+}
+.btn-reglage:active { transform: translateY(1px); box-shadow: none; }
 .aide { text-align: left; font-size: 14px; margin-top: 10px; background: var(--sable); border-radius: 12px; padding: 8px 12px; }
 .aide summary { font-weight: 800; cursor: pointer; color: var(--terre-f); }
 .aide ul { padding-left: 18px; margin: 8px 0; line-height: 1.45; }
