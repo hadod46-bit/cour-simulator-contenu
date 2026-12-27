@@ -566,7 +566,7 @@ export function drawBackdrop(sky, light, horizon, time) {
   }
   const down = clamp(s * 0.75 + n * 1.2, 0, 1);
   if (down < 0.98) {
-    const sx = w * 0.74, sy = hy * (0.3 + 0.72 * down);
+    const sx = w * 0.585, sy = hy * (0.3 + 0.72 * down);   // le soleil se couche derrière le minaret
     const sc = s > 0.3 ? '255,160,70' : '255,245,210';
     const R = 260 + 120 * s;
     const sg = g.createRadialGradient(sx, sy, 0, sx, sy, R);

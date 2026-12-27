@@ -17,6 +17,7 @@ import { initShop } from './shop.js';
 import { Scatter } from './scatter.js';
 import * as PBR from './pbr.js';
 import { RefletSol, creerPluie } from './reflet.js';
+import { PostFX } from './post.js';
 
 const $ = id => document.getElementById(id);
 
@@ -76,6 +77,9 @@ sun.shadow.bias = -0.0008;
 sun.shadow.normalBias = 0.03;
 scene.add(sun, sun.target);
 
+// Post-traitement : lumière volumétrique, halo, brume et étalonnage des couleurs.
+const post = new PostFX(renderer);
+
 // Qualité adaptative : on baisse la résolution / les ombres si le téléphone peine.
 let quality = store.get('qualite', 0);
 function applyQuality() {
@@ -89,6 +93,7 @@ function applyQuality() {
   }
   sun.shadow.mapSize.set(quality === 0 ? 2048 : 1024, quality === 0 ? 2048 : 1024);
   if (typeof reflet !== 'undefined') reflet.echelle = [0.45, 0.35, 0.28, 0.25][quality];
+  post.qualite(quality);
   if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
   resize();
 }
@@ -102,7 +107,9 @@ function resize() {
   const vf = 2 * Math.atan(Math.tan((52 * Math.PI) / 360) / camera.aspect) * 180 / Math.PI;
   camera.fov = clamp(vf, 50, 80);
   camera.updateProjectionMatrix();
-  if (typeof reflet !== 'undefined') { renderer.getDrawingBufferSize(tailleTampon); reflet.taille(tailleTampon.x, tailleTampon.y); }
+  renderer.getDrawingBufferSize(tailleTampon);
+  post.taille(tailleTampon.x, tailleTampon.y);
+  if (typeof reflet !== 'undefined') reflet.taille(tailleTampon.x, tailleTampon.y);
 }
 const tailleTampon = new THREE.Vector2();
 window.addEventListener('resize', resize);
@@ -810,6 +817,49 @@ function updateMeteo(dt) {
   Sound.pluie(ciel.pluie);
 }
 
+// Étalonnage : réglages de jour, de soir, de nuit et de pluie, mélangés selon la lumière et la météo.
+const GRADE = {
+  jour: { expo: 1.0, bal: [1.03, 1.0, 0.96], sat: 1.1, con: 1.06, omb: [-0.006, 0.004, 0.016], lum: [0.018, 0.008, -0.012], vig: 0.28, brume: [1.0, 0.86, 0.66], kb: 0.1, ray: [1.0, 0.9, 0.7], kr: 0.6, halo: 0.22 },
+  soir: { expo: 1.04, bal: [1.1, 0.97, 0.86], sat: 1.18, con: 1.08, omb: [0.0, -0.004, 0.03], lum: [0.035, 0.01, -0.02], vig: 0.34, brume: [1.0, 0.55, 0.3], kb: 0.22, ray: [1.0, 0.62, 0.32], kr: 1.0, halo: 0.32 },
+  nuit: { expo: 1.18, bal: [0.9, 0.97, 1.12], sat: 0.92, con: 1.1, omb: [-0.01, 0.004, 0.035], lum: [0.03, 0.012, -0.01], vig: 0.42, brume: [0.35, 0.42, 0.7], kb: 0.08, ray: [0.65, 0.75, 1.0], kr: 0.3, halo: 0.65 },
+  pluie: { expo: 1.04, bal: [0.96, 1.0, 1.05], sat: 0.74, con: 1.04, omb: [-0.008, 0.004, 0.02], lum: [0.0, 0.004, 0.01], vig: 0.38, brume: [0.6, 0.64, 0.7], kb: 0.14, ray: [0.8, 0.85, 0.9], kr: 0.06, halo: 0.45 }
+};
+const gradeMix = JSON.parse(JSON.stringify(GRADE.jour));
+function melanger(dst, a, b, t) {
+  for (const k in dst) {
+    if (Array.isArray(dst[k])) for (let i = 0; i < dst[k].length; i++) dst[k][i] = lerp(a[k][i], b[k][i], t);
+    else dst[k] = lerp(a[k], b[k], t);
+  }
+}
+const astre = new THREE.Vector3();
+function reglerPost() {
+  const { n, s } = light, pl = ciel.pluie, g = gradeMix;
+  melanger(g, GRADE.jour, GRADE.soir, s);
+  melanger(g, g, GRADE.nuit, n);
+  const expoNuit = g.expo, haloNuit = g.halo;
+  melanger(g, g, GRADE.pluie, pl * 0.85);
+  g.expo = Math.max(g.expo, expoNuit) + ciel.eclair * 0.5;
+  g.halo = Math.max(g.halo, haloNuit);
+  // position de l'astre à l'écran : soleil ou lune, tels qu'ils sont peints sur le ciel du fond
+  const bas = clamp(s * 0.75 + n * 1.2, 0, 1);
+  const lune = n > 0.55;
+  const u = lune ? 0.25 : 0.585, v = lune ? 0.15 : 0.5 * (0.3 + 0.72 * bas);
+  astre.set(backdrop.position.x + (u - 0.5) * 620, backdrop.position.y + (0.5 - v) * 620, backdrop.position.z).project(camera);
+  const R = post.reglages;
+  R.uL.value.set(astre.x * 0.5 + 0.5, astre.y * 0.5 + 0.5);
+  const visible = lune ? smooth(0.55, 0.9, n) : 1 - smooth(0.6, 0.98, bas);
+  R.uRayons.value = g.kr * visible;
+  R.uCoulRayons.value.setRGB(g.ray[0], g.ray[1], g.ray[2]);
+  R.uBrume.value = g.kb;
+  R.uCoulBrume.value.setRGB(g.brume[0], g.brume[1], g.brume[2]);
+  R.uHalo.value = g.halo;
+  R.uExpo.value = g.expo;
+  R.uBalance.value.set(g.bal[0], g.bal[1], g.bal[2]);
+  R.uSat.value = g.sat; R.uContraste.value = g.con; R.uVignette.value = g.vig;
+  R.uOmbres.value.set(g.omb[0], g.omb[1], g.omb[2]);
+  R.uLumieres.value.set(g.lum[0], g.lum[1], g.lum[2]);
+}
+
 function updateLighting(dt) {
   const c = time % CYCLE;
   let n = smooth(62, 80, c) * (1 - smooth(122, 138, c));
@@ -1268,9 +1318,11 @@ function frame(now) {
   updateMeteo(dt);
   updateLighting(dt);
   syncScene(dt);
-  renderer.render(scene, camera);
+  const effets = quality < 3;
+  if (effets) post.debut(scene, camera); else renderer.render(scene, camera);
   // reflet de la chaussée (utilisé à l'image suivante) ; inutile si la route est sèche et mate
   if (reflet.uniforms.uForce.value > 0.01) reflet.rendre(scene, camera);
+  if (effets) { reglerPost(); post.fin(camera, time); }
   if (state === 'play' || state === 'dying') updateHud();
   // qualité adaptative (mesurée pendant la partie)
   if (state === 'play' && raw < 0.5) {
@@ -1303,7 +1355,7 @@ window.BEHJA = {
   get state() { return state; }, get score() { return score; }, get coins() { return coinsRun; },
   get player() { return p; }, get obstacles() { return obstacles; }, act, startGame, power,
   step(dt) { update(dt); }, setInvincible(v) { p.ghost = v ? 1e9 : 0; }, setTime(t) { time = t; },
-  setMoment: reglerMoment, setMeteo: reglerMeteo, ciel, reflet,
+  setMoment: reglerMoment, setMeteo: reglerMeteo, ciel, reflet, post,
   get quality() { return quality; }, setQuality(q) { quality = q; applyQuality(); },
   get dyingT() { return dyingT; }, crash() { crash(); }, eco, continuer, boutique, afficherPerso, invoquerMoto, get motoT() { return motoT; },
   renderer
