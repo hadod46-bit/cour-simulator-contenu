@@ -14,12 +14,13 @@ import { loadMonkey } from './monkey3d.js';
 import { PERSOS, persoParId } from './persos.js';
 import { eco, CHANCE_DIRHAM, MOTO } from './eco.js';
 import { initShop } from './shop.js';
+import { Scatter } from './scatter.js';
 
 const $ = id => document.getElementById(id);
 
 // ---------------------------------------------------------------- constantes de jeu
 const LANE = 2.6, LANES = [-LANE, 0, LANE];
-const ROAD = 4.4, WALL_X = 6.6;
+const ROAD = 4.4, WALL_X = 6.6, WALL_H = 8;
 const CAM_BACK = 5.0, CAM_H = 3.5, FAR = 200, BEHIND = 14;
 const STALL_H = 2.8, RAMP_LEN = 8;
 const GRAV = 42, JUMP_V = 13.5, SUPER_JUMP_V = 19.5;
@@ -387,15 +388,80 @@ function generate() {
 }
 function genDecor() {
   while (decorZ < p.z + FAR) {
-    decorZ += rand(5, 11);
-    const side = Math.random() < 0.5 ? -1 : 1;
-    decor.push({ kind: pick(['pot', 'sac', 'pot', 'pile', 'chat', 'sac']), x: side * rand(5.0, 5.9), z: decorZ, side, c: randInt(0, 5) });
-    if (Math.random() < 0.16) decor.push({ kind: 'guirlande', x: 0, z: decorZ + 3, c: randInt(0, 2) });
+    decorZ += rand(9, 18);
+    if (Math.random() < 0.35) decor.push({ kind: 'guirlande', x: 0, z: decorZ, c: randInt(0, 2) });
   }
-  while (palmZ < p.z + FAR) {
-    palmZ += rand(14, 30);
-    palms.push({ x: (Math.random() < 0.5 ? -1 : 1) * rand(WALL_X + 3, WALL_X + 9), z: palmZ, h: rand(10, 14), v: randInt(0, 3) });
+}
+
+// ---------------------------------------------------------------- décor dense instancié et procédural
+// Chaque case de trottoir reçoit (ou non) un objet tiré au sort de façon déterministe : le même endroit
+// donne toujours le même décor, sans rien stocker. Des zones plus ou moins animées alternent.
+const decorDense = new Scatter(scene, {
+  passant: 220, pot: 70, sac: 70, pile: 50, chat: 50, the: 50, caisse: 70, lampadaire: 50, palmier: 40, bougainvillier: 60
+});
+const PALETTES = {
+  robe: ['#f3ead6', '#8a5a32', '#2b4c7e', '#6d2e46', '#3f6b4a', '#d9c7a5', '#a8262b', '#5a5f86', '#e9e4d8', '#3a3a3a', '#c98a55', '#1f6f8a'],
+  peau: ['#e0b48a', '#c98a5c', '#a06438', '#7a4a2a'],
+  coiffe: ['#c1272d', '#f3ead6', '#e9b824', '#2a9d8f', '#1f3b6e', '#d63a7a', '#ffffff'],
+  fleurs: ['#c2185b', '#e04f8f', '#ff7043', '#ffffff', '#9c27b0', '#d81b60'],
+  bougain: ['#c2185b', '#e04f8f', '#9c27b0', '#d81b60', '#ff7043', '#ad1457'],
+  epice: ['#c0392b', '#e6a817', '#d35400', '#8e44ad', '#6b8e23', '#a0522d'],
+  tapis: ['#a8262b', '#1f4e79', '#7b3f1d', '#2d6a4f', '#e9c46a', '#f4a261', '#c0392b'],
+  pelage: ['#e08a3a', '#7d7d7d', '#3a3a3a', '#e8dcc8', '#9a7a5a'],
+  pouf: ['#d63a7a', '#2a9d8f', '#e9b824', '#c1272d', '#1f6f8a'],
+  fruit: ['#f39c12', '#f1c40f', '#e74c3c', '#40c057', '#ff922b']
+};
+const SORTES = [['passant', 0.34], ['pot', 0.11], ['sac', 0.12], ['caisse', 0.1], ['the', 0.08], ['pile', 0.08], ['chat', 0.09], ['lampadaire', 0.08]];
+const choisir = (liste, h) => liste[Math.floor(h * liste.length) % liste.length];
+const CASE = 1.7;
+function remplirDecor(pz, t) {
+  decorDense.debut();
+  const i0 = Math.floor((pz - BEHIND) / CASE), i1 = Math.floor((pz + FAR - 15) / CASE);
+  for (let i = i0; i <= i1; i++) {
+    for (const side of [-1, 1]) for (const rang of [0, 1]) {
+      // rang 0 : le long du rempart ; rang 1 : au bord du trottoir (un peu moins rempli)
+      const graine = i * 7.13 + side * 3.71 + rang * 17.9;
+      const densite = (0.55 + 0.35 * Math.sin(i * 0.045 + side * 1.7)) * (rang ? 0.65 : 1);   // souk animé / ruelle calme
+      if (hash(graine) > densite) continue;
+      let r = hash(graine + 1.1), sorte = 'passant';
+      for (const [k, w] of SORTES) { r -= w; if (r <= 0) { sorte = k; break; } }
+      const h2 = hash(graine + 2.2), h3 = hash(graine + 3.3), h4 = hash(graine + 4.4), h5 = hash(graine + 5.5);
+      let x = side * (rang ? ROAD + 0.45 + h2 * 0.5 : WALL_X - 0.55 - h2 * 0.5);
+      let z = i * CASE + h3 * CASE * 0.7, y = 0;
+      let ry = h4 * Math.PI * 2;
+      const s = sorte === 'passant' ? 1.0 + h5 * 0.18 : 0.88 + h5 * 0.25;
+      let couleurs = null;
+      if (sorte === 'passant') {
+        couleurs = { robe: choisir(PALETTES.robe, h2 * 7.3 % 1), peau: choisir(PALETTES.peau, h3 * 5.1 % 1), coiffe: choisir(PALETTES.coiffe, h4 * 3.7 % 1) };
+        if (h5 > 0.62) {
+          // flâneur qui remonte ou descend la rue
+          const sens = h4 > 0.5 ? 1 : -1;
+          z += mod(t * 1.1 * sens + h2 * 37, 14) - 7;
+          ry = sens > 0 ? Math.PI : 0;
+          y = Math.abs(Math.sin(t * 7 + h3 * 20)) * 0.05;
+        } else {
+          // client qui regarde la rue ou les échoppes, en se balançant un peu
+          ry = -side * Math.PI / 2 + (h4 - 0.5) * 1.4 + Math.sin(t * 0.8 + h2 * 9) * 0.15;
+        }
+      } else if (sorte === 'pot') couleurs = { fleurs: choisir(PALETTES.fleurs, h2 * 3.9 % 1) };
+      else if (sorte === 'sac') couleurs = { epice: choisir(PALETTES.epice, h3 * 4.3 % 1) };
+      else if (sorte === 'pile') couleurs = { tapisA: choisir(PALETTES.tapis, h2 * 2.7 % 1), tapisB: choisir(PALETTES.tapis, h3 * 6.1 % 1) };
+      else if (sorte === 'chat') { couleurs = { pelage: choisir(PALETTES.pelage, h3 * 3.3 % 1) }; ry = -side * Math.PI / 2 + Math.sin(t * 0.5 + h2 * 7) * 0.3; }
+      else if (sorte === 'the') couleurs = { pouf: choisir(PALETTES.pouf, h4 * 2.9 % 1) };
+      else if (sorte === 'caisse') couleurs = { fruit: choisir(PALETTES.fruit, h2 * 5.7 % 1) };
+      decorDense.ajouter(sorte, x, y, -z, ry, s, couleurs);
+    }
   }
+  // bougainvilliers qui débordent des remparts, palmiers derrière
+  const j0 = Math.floor((pz - BEHIND) / SEG), j1 = Math.floor((pz + FAR) / SEG);
+  for (let j = j0; j <= j1; j++) {
+    for (const side of [-1, 1]) {
+      const g = j * 4.13 + side * 2.9;
+      if (hash(g) < 0.3) decorDense.ajouter('bougainvillier', side * (WALL_X - 0.05), WALL_H - 0.15, -(j * SEG + 1 + hash(g + 1) * 4), 0, 1 + hash(g + 2) * 0.4, { fleurs: choisir(PALETTES.bougain, hash(g + 3)) });
+      if (j % 2 === 0 && hash(g + 5) < 0.65) decorDense.ajouter('palmier', side * (WALL_X + 3 + hash(g + 6) * 6), 0, -(j * SEG + hash(g + 7) * 10), hash(g + 8) * 6.28, 0.8 + hash(g + 9) * 0.4);
+    }
+  }
+  decorDense.fin();
 }
 
 // ---------------------------------------------------------------- physique
@@ -724,22 +790,13 @@ function syncScene(dt) {
   }
   for (const d of decor) {
     if (!d.obj) {
-      d.obj = d.kind === 'guirlande'
-        ? proto('g' + d.c, () => M.buildGarland(d.c, WALL_X))
-        : proto(d.kind + d.c + (d.kind === 'chat' ? d.side : ''), () => M.buildDecor(d));
+      d.obj = proto('g' + d.c, () => M.buildGarland(d.c, WALL_X));
       d.obj.position.set(d.x, 0, -d.z);
       scene.add(d.obj);
     }
     d.obj.visible = vis(d.z);
   }
-  for (const t of palms) {
-    if (!t.obj) {
-      t.obj = proto('palm' + t.v, () => M.buildPalm(11 + t.v, (t.v - 1.5) * 0.4));
-      t.obj.position.set(t.x, 0, -t.z);
-      t.obj.rotation.y = t.z;
-      scene.add(t.obj);
-    }
-  }
+  remplirDecor(pz, time);
 
   // pièces
   let n = 0;
